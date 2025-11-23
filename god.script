@@ -1,0 +1,246 @@
+-- LocalScript
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local PhysicsService = game:GetService("PhysicsService")
+
+local LocalPlayer = Players.LocalPlayer
+local CameraFollow = false
+local tracking = false
+local trackingConn = nil
+
+------------------------------------------------------------
+-- ScreenGui 생성
+------------------------------------------------------------
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "TrackingUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.DisplayOrder = 100
+ScreenGui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+-- Frame
+local Frame = Instance.new("Frame")
+Frame.Size = UDim2.new(0, 300, 0, 420)
+Frame.Position = UDim2.new(0, 10, 0, 10)
+Frame.BackgroundColor3 = Color3.fromRGB(30,30,30)
+Frame.Active = true
+Frame.Draggable = true
+Frame.ZIndex = 10
+Frame.Parent = ScreenGui
+
+local Stroke = Instance.new("UIStroke")
+Stroke.Color = Color3.fromRGB(255,255,255)
+Stroke.Parent = Frame
+
+-- GUI 요소 생성 함수
+local function CreateLabel(text,posY)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1,-20,0,20)
+	lbl.Position = UDim2.new(0,10,0,posY)
+	lbl.BackgroundTransparency = 1
+	lbl.TextColor3 = Color3.fromRGB(255,255,255)
+	lbl.Text = text
+	lbl.ZIndex = 11
+	lbl.Parent = Frame
+	return lbl
+end
+
+local function CreateTextBox(placeholder,posY,default)
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1,-20,0,25)
+	box.Position = UDim2.new(0,10,0,posY)
+	box.PlaceholderText = placeholder
+	box.Text = default or ""
+	box.BackgroundColor3 = Color3.fromRGB(50,50,50)
+	box.TextColor3 = Color3.fromRGB(255,255,255)
+	box.ZIndex = 12
+	box.Parent = Frame
+	return box
+end
+
+local function CreateButton(text,posY,color)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1,-20,0,30)
+	btn.Position = UDim2.new(0,10,0,posY)
+	btn.Text = text
+	btn.BackgroundColor3 = color
+	btn.TextColor3 = Color3.fromRGB(255,255,255)
+	btn.ZIndex = 12
+	btn.Parent = Frame
+	return btn
+end
+
+-- GUI
+local Title = CreateLabel("Safe Tracker",0)
+local NameBox = CreateTextBox("Enter Player Name",30)
+local RadiusBox = CreateTextBox("8",170)
+local SpeedBox = CreateTextBox("8",225)
+local StartBtn = CreateButton("Start Tracking",70,Color3.fromRGB(70,70,70))
+local StopBtn = CreateButton("Stop",110,Color3.fromRGB(150,40,40))
+local CamBtn = CreateButton("Camera Follow: OFF",260,Color3.fromRGB(40,90,160))
+
+-- 체력바
+local HealthBar = Instance.new("Frame")
+HealthBar.Size = UDim2.new(1,-20,0,20)
+HealthBar.Position = UDim2.new(0,10,0,330)
+HealthBar.BackgroundColor3 = Color3.fromRGB(70,70,70)
+HealthBar.ZIndex = 12
+HealthBar.Parent = Frame
+
+local HealthFill = Instance.new("Frame")
+HealthFill.Size = UDim2.new(1,0,1,0)
+HealthFill.BackgroundColor3 = Color3.fromRGB(0,255,0)
+HealthFill.ZIndex = 13
+HealthFill.Parent = HealthBar
+
+-- 미니맵
+local Radar = Instance.new("Frame")
+Radar.Size = UDim2.new(0,100,0,100)
+Radar.Position = UDim2.new(1,-110,0,10)
+Radar.BackgroundColor3 = Color3.fromRGB(20,20,20)
+Radar.ZIndex = 12
+Radar.Parent = ScreenGui
+
+local RadarDot = Instance.new("Frame")
+RadarDot.Size = UDim2.new(0,8,0,8)
+RadarDot.AnchorPoint = Vector2.new(0.5,0.5)
+RadarDot.BackgroundColor3 = Color3.fromRGB(255,0,0)
+RadarDot.ZIndex = 13
+RadarDot.Parent = Radar
+
+------------------------------------------------------------
+-- 유사 닉네임 함수
+------------------------------------------------------------
+local function Levenshtein(a,b)
+	a,b=a:lower(),b:lower()
+	local m,n=#a,#b
+	local d={}
+	for i=0,m do d[i]={[0]=i} end
+	for j=0,n do d[0][j]=j end
+	for i=1,m do
+		for j=1,n do
+			local cost = (a:sub(i,i)==b:sub(j,j)) and 0 or 1
+			d[i][j]=math.min(d[i-1][j]+1,d[i][j-1]+1,d[i-1][j-1]+cost)
+		end
+	end
+	return d[m][n]
+end
+
+local function FindClosestPlayer(name)
+	local best,bestDist=nil,math.huge
+	for _,plr in ipairs(Players:GetPlayers()) do
+		local dist=Levenshtein(name,plr.Name)
+		if dist<bestDist then bestDist, best = dist, plr end
+	end
+	return best
+end
+
+------------------------------------------------------------
+-- 미니맵 업데이트
+------------------------------------------------------------
+local function UpdateRadar(target)
+	if not target.Character then return end
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local thrp = target.Character:FindFirstChild("HumanoidRootPart")
+	if hrp and thrp then
+		local offset = (thrp.Position - hrp.Position)/50
+		offset = Vector3.new(math.clamp(offset.X,-45,45),0,math.clamp(offset.Z,-45,45))
+		RadarDot.Position = UDim2.new(0.5 + offset.X/100,0,0.5 + offset.Z/100,0)
+	end
+end
+
+------------------------------------------------------------
+-- 추적
+------------------------------------------------------------
+local function StopTracking()
+	tracking=false
+	if trackingConn then trackingConn:Disconnect() trackingConn=nil end
+end
+
+local function StartTracking(target)
+	StopTracking()
+	tracking=true
+
+	local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+	local hrp = char:WaitForChild("HumanoidRootPart")
+
+	-- Ghost 모드 적용
+	for _,p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") then
+			p.Transparency=0.7
+			p.CanCollide=false
+		end
+	end
+
+	local prevError = Vector3.new(0,0,0)
+	local Kp,Kd = 4,0.6
+
+	local minDistance = 3 -- 안전 거리 최소값
+
+	trackingConn = RunService.RenderStepped:Connect(function(dt)
+		if not tracking then return end
+		if not target.Character then return end
+		local targetHRP = target.Character:FindFirstChild("HumanoidRootPart")
+		local targetHead = target.Character:FindFirstChild("Head")
+		local targetHum = target.Character:FindFirstChild("Humanoid")
+		if not targetHRP or not targetHead or not targetHum then return end
+
+		local radius = tonumber(RadiusBox.Text) or 8
+		local speed = tonumber(SpeedBox.Text) or 8
+		local angle = tick()*speed*2
+		local offset = Vector3.new(math.cos(angle)*radius,3,math.sin(angle)*radius)
+		local desiredPos = targetHRP.Position + offset
+
+		-- 최소 안전 거리 적용
+		local dir = (desiredPos - targetHRP.Position)
+		if dir.Magnitude < minDistance then
+			desiredPos = targetHRP.Position + dir.Unit * minDistance
+		end
+
+		-- PD 제어 헤드 추적
+		local direction = (targetHead.Position - desiredPos)
+		local error = direction.Unit
+		local correction = (error * Kp + (error - prevError) * Kd)
+		prevError = error
+		hrp.CFrame = CFrame.new(desiredPos, desiredPos + correction)
+
+		-- 1인칭 카메라
+		if CameraFollow then
+			local headOffset = Vector3.new(0,LocalPlayer.Character.Head.Size.Y/2,0)
+			local camPos = hrp.Position + headOffset
+			workspace.CurrentCamera.CameraType = Enum.CameraType.Scriptable
+			workspace.CurrentCamera.CFrame = CFrame.new(camPos, targetHead.Position)
+		end
+
+		-- 체력
+		HealthFill.Size = UDim2.new(targetHum.Health/targetHum.MaxHealth,0,1,0)
+		UpdateRadar(target)
+	end)
+end
+
+------------------------------------------------------------
+-- 버튼 이벤트
+------------------------------------------------------------
+StartBtn.MouseButton1Click:Connect(function()
+	local name = NameBox.Text
+	if name=="" then return end
+	local target = Players:FindFirstChild(name) or FindClosestPlayer(name)
+	if not target then warn("플레이어 없음") return end
+	StartTracking(target)
+end)
+
+StopBtn.MouseButton1Click:Connect(StopTracking)
+
+CamBtn.MouseButton1Click:Connect(function()
+	CameraFollow = not CameraFollow
+	CamBtn.Text = CameraFollow and "Camera Follow: ON" or "Camera Follow: OFF"
+end)
+
+UserInputService.InputBegan:Connect(function(input,gpe)
+	if gpe then return end
+	if input.KeyCode == Enum.KeyCode.Seven then
+		CameraFollow = not CameraFollow
+		CamBtn.Text = CameraFollow and "Camera Follow: ON" or "Camera Follow: OFF"
+	end
+end)
